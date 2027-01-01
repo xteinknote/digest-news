@@ -36,17 +36,23 @@ WEATHER_URL = (
     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
     "&timezone=Asia%%2FTokyo&forecast_days=1" % (LAT, LON)
 )
-# Frankfurter (ECB reference rates, free/no-key): USD/JPY only.
-# No reliable no-key Nikkei 225 source found (stooq now bot-blocks), so omitted.
+# Frankfurter (ECB reference rates, free/no-key): USD/JPY.
 MARKET_URL = "https://api.frankfurter.app/latest?from=USD&to=JPY"
+# Nikkei 225 via Yahoo Finance chart API (no key; verified 2027-01-01,
+# needs a browser User-Agent). Stooq bot-blocks, do not use.
+NIKKEI_URL = ("https://query1.finance.yahoo.com/v8/finance/chart/%5EN225"
+              "?range=5d&interval=1d")
+BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+              "AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/120.0 Safari/537.36")
 
 WMO = {0:"快晴",1:"晴れ",2:"晴れ時々曇り",3:"曇り",45:"霧",48:"霧",51:"小雨",53:"雨",55:"雨",
        56:"みぞれ",57:"みぞれ",61:"雨",63:"雨",65:"大雨",66:"みぞれ",67:"みぞれ",
        71:"雪",73:"雪",75:"大雪",77:"雪",80:"にわか雨",81:"雨",82:"大雨",
        85:"雪",86:"雪",95:"雷雨",96:"雷雨",99:"雷雨"}
 
-def fetch(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+def fetch(url, timeout=20, ua=None):
+    req = urllib.request.Request(url, headers={"User-Agent": ua or UA})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, r.geturl(), r.read()
 
@@ -144,15 +150,56 @@ def weather():
         print("weather failed:", e, file=sys.stderr)
         return None
 
+def nikkei():
+    """Nikkei 225 close + day change. Fail soft: None on any problem,
+    never fabricate numbers."""
+    try:
+        _, _, raw = fetch(NIKKEI_URL, ua=BROWSER_UA)
+        result = json.loads(raw)["chart"]["result"][0]
+        meta = result.get("meta") or {}
+        closes = [c for c in
+                  result["indicators"]["quote"][0].get("close") or []
+                  if isinstance(c, (int, float))]
+        price = meta.get("regularMarketPrice")
+        if not isinstance(price, (int, float)):
+            price = closes[-1] if closes else None
+        if price is None:
+            return None
+        change = meta.get("fulldayChange")
+        pct = meta.get("fulldayChangePercent")
+        if not isinstance(change, (int, float)) and len(closes) >= 2:
+            change = closes[-1] - closes[-2]
+            pct = change / closes[-2] * 100 if closes[-2] else None
+        ts = meta.get("regularMarketTime")
+        if not ts and result.get("timestamp"):
+            ts = result["timestamp"][-1]
+        date = (datetime.fromtimestamp(ts, JST).strftime("%Y-%m-%d")
+                if ts else datetime.now(JST).strftime("%Y-%m-%d"))
+        item = {"label": "日経平均", "value": f"{price:,.0f}円", "date": date}
+        if isinstance(change, (int, float)):
+            sign = "+" if change >= 0 else "-"
+            ch = f"前日比 {sign}{abs(change):,.0f}円"
+            if isinstance(pct, (int, float)):
+                ch += f" ({sign}{abs(pct):.2f}%)"
+            item["change"] = ch
+        return item
+    except Exception as e:
+        print("nikkei failed:", e, file=sys.stderr)
+        return None
+
 def market():
+    items = []
     try:
         _, _, raw = fetch(MARKET_URL)
         d = json.loads(raw)
-        return [{"label": "ドル円", "value": f"{d['rates']['JPY']:.2f}円",
-                 "date": d["date"], "note": "ECB参考"}]
+        items.append({"label": "ドル円", "value": f"{d['rates']['JPY']:.2f}円",
+                      "date": d["date"], "note": "ECB参考"})
     except Exception as e:
         print("market failed:", e, file=sys.stderr)
-        return None
+    nk = nikkei()
+    if nk:
+        items.append(nk)
+    return items or None
 
 def build():
     now = datetime.now(JST)
@@ -235,9 +282,14 @@ def to_lua(digest):
         out.append(f"  weather = {{ place = {lua_escape(w['place'])}, cond = {lua_escape(w['cond'])},"
                    f" high = {w['high']}, low = {w['low']}, pop = {w['pop']} }},")
     if digest.get("market"):
-        ms = ", ".join("{ label = %s, value = %s, date = %s }" %
-                       (lua_escape(m["label"]), lua_escape(m["value"]), lua_escape(m["date"]))
-                       for m in digest["market"])
+        def market_lua(m):
+            s = "{ label = %s, value = %s, date = %s" % (
+                lua_escape(m["label"]), lua_escape(m["value"]),
+                lua_escape(m["date"]))
+            if m.get("change"):
+                s += ", change = %s" % lua_escape(m["change"])
+            return s + " }"
+        ms = ", ".join(market_lua(m) for m in digest["market"])
         out.append(f"  market = {{ {ms} }},")
     out.append("  sections = {")
     for sec in digest["sections"]:

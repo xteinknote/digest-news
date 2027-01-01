@@ -59,8 +59,8 @@ def clean(s):
 def summarise(title, desc):
     """Extractive placeholder: complete sentences only, never truncated.
 
-    Take the first 1-2 sentences (ending 。！？) of the RSS description,
-    up to ~150 chars total. If no complete sentence exists, return ""
+    Take as many whole sentences (ending 。！？) from the RSS description
+    as fit within ~250 chars. If no complete sentence exists, return ""
     (the app renders headline-only) rather than ending mid-clause.
     Replace with an LLM call later; keep the same completeness rule.
     """
@@ -74,11 +74,9 @@ def summarise(title, desc):
         s = s.strip()
         if not s:
             continue
-        if len(out) + len(s) > 170:
+        if len(out) + len(s) > 250:
             break
         out += s
-        if len(out) >= 70:  # one substantial sentence is enough
-            break
     # A single sentence longer than the article frame can hold is dropped
     # entirely (headline-only) instead of being cut mid-sentence.
     return out

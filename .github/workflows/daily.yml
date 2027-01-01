@@ -1,0 +1,32 @@
+name: Daily digest
+
+on:
+  schedule:
+    # 21:00 UTC = 06:00 JST next day
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generate digest
+        run: python3 gen_digest.py --out digest.json
+      - name: Commit if changed
+        run: |
+          git config user.name "asakan-bot"
+          git config user.email "actions@github.com"
+          git add digest.json
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git commit -m "朝刊 $(TZ=Asia/Tokyo date +%Y-%m-%d)"
+            git push
+          fi

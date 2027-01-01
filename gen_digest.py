@@ -57,17 +57,31 @@ def clean(s):
     return re.sub(r"\s+", " ", s).strip()
 
 def summarise(title, desc):
-    """Extractive placeholder: first ~110 chars of the RSS description.
-    Replace with an LLM call later; keep output <= ~120 chars, no full text."""
+    """Extractive placeholder: complete sentences only, never truncated.
+
+    Take the first 1-2 sentences (ending 。！？) of the RSS description,
+    up to ~150 chars total. If no complete sentence exists, return ""
+    (the app renders headline-only) rather than ending mid-clause.
+    Replace with an LLM call later; keep the same completeness rule.
+    """
     d = clean(desc)
     # drop leading source tags like 【NHK】 and boilerplate tails
-    d = re.sub(r"^【[^】]{1,12}】", "", d)
-    if len(d) > 85:
-        cut = d[:85]
-        # prefer ending at a sentence/comma boundary
-        m = max(cut.rfind("。"), cut.rfind("、"))
-        d = cut[:m+1] if m > 60 else cut.rstrip() + "…"
-    return d
+    d = re.sub(r"^【[^】]{1,12}】", "", d).strip()
+    # sentence split keeping terminators; also absorb closing quotes/brackets
+    sentences = re.findall(r"[^。！？]*[。！？][」』）)]?", d)
+    out = ""
+    for s in sentences:
+        s = s.strip()
+        if not s:
+            continue
+        if len(out) + len(s) > 170:
+            break
+        out += s
+        if len(out) >= 70:  # one substantial sentence is enough
+            break
+    # A single sentence longer than the article frame can hold is dropped
+    # entirely (headline-only) instead of being cut mid-sentence.
+    return out
 
 def parse_feed(raw):
     """Return list of dicts {title, desc, link, date} for RSS2 / RDF / Atom."""
@@ -162,7 +176,9 @@ def build():
         def rank(it):
             t = parse_time(it.get("date"))
             age_h = (now - t.astimezone(JST)).total_seconds()/3600 if t else 999
-            return score(it) - max(0.0, age_h - 12) / 12.0
+            # prefer items whose description yields a complete-sentence summary
+            bonus = 1.5 if summarise(it["title"], it.get("desc")) else 0
+            return score(it) + bonus - max(0.0, age_h - 12) / 12.0
         items = sorted(items, key=rank, reverse=True)
         picked = []
         for it in items:
